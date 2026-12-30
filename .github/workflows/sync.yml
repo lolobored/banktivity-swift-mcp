@@ -1,0 +1,86 @@
+name: Sync and publish
+
+# Every day: merges new commits from the original project, and publishes a build of the result.
+# Nothing is pushed or published unless the merge is clean and the tests pass.
+
+on:
+  schedule:
+    - cron: '17 19 * * *'
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency:
+  group: sync
+
+env:
+  UPSTREAM: https://github.com/sflinter/banktivity-swift-mcp.git
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      needed: ${{ steps.compare.outputs.needed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Look for commits that aren't merged or published yet
+        id: compare
+        run: |
+          git fetch --no-tags "$UPSTREAM" main
+          published="$(gh release list --limit 1 --json tagName --jq '.[0].tagName // ""')"
+          needed=true
+          if git merge-base --is-ancestor FETCH_HEAD HEAD && [ -n "$published" ] \
+              && [ "$(git rev-parse "$published^{commit}")" = "$(git rev-parse HEAD)" ]; then
+            needed=false
+          fi
+          echo "needed=$needed" | tee -a "$GITHUB_OUTPUT"
+      - name: Keep the schedule alive
+        # GitHub stops the schedule of a repository without commits for 60 days
+        if: github.event_name == 'schedule'
+        run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/sync.yml/enable"
+
+  publish:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Merge the original project
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git fetch --no-tags "$UPSTREAM" main
+          if ! git merge-base --is-ancestor FETCH_HEAD HEAD; then
+            git merge --no-ff -m "Merge the original project" FETCH_HEAD
+            # a workflow may not push changes to workflows
+            if ! git diff --quiet HEAD^1 HEAD -- .github/workflows; then
+              git rm -rqf --ignore-unmatch .github/workflows
+              git checkout HEAD^1 -- .github/workflows
+              git commit -q --amend --no-edit
+            fi
+          fi
+      - name: Test
+        run: make test
+      - name: Build
+        run: |
+          make package
+          mkdir out
+          cp /tmp/banktivity-swift-mcp-v*-macos-universal.tar.gz out/banktivity-macos-universal.tar.gz
+          (cd out && shasum -a 256 banktivity-macos-universal.tar.gz > banktivity-macos-universal.tar.gz.sha256)
+          .build/apple/Products/Release/banktivity-cli transactions import --help | grep -q -- --file
+      - name: Publish
+        run: |
+          git push origin HEAD:main
+          tag="build-$(date -u +%Y%m%d-%H%M%S)"
+          gh release create "$tag" out/* --target "$(git rev-parse HEAD)" --title "$tag" --latest \
+            --notes "Built from $(git rev-parse --short HEAD), which includes the original project up to $(git rev-parse --short FETCH_HEAD)."
