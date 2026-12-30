@@ -94,7 +94,7 @@ public final class TransactionRepository: BaseRepository, @unchecked Sendable {
         }
     }
 
-    private func get(uniqueID: String) throws -> TransactionDTO? {
+    func get(uniqueID: String) throws -> TransactionDTO? {
         try performRead { [self] ctx in
             let request = NSFetchRequest<NSManagedObject>(entityName: "Transaction")
             request.predicate = NSPredicate(format: "pUniqueID == %@", uniqueID)

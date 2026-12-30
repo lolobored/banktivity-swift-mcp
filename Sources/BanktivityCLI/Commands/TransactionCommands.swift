@@ -8,7 +8,7 @@ import Foundation
 struct Transactions: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Transaction operations",
-        subcommands: [List.self, Search.self, Get.self, Create.self, RepairForex.self, Update.self, Delete.self, SyncInfo.self]
+        subcommands: [List.self, Search.self, Get.self, Create.self, Import.self, RepairForex.self, Update.self, Delete.self, SyncInfo.self]
     )
 
     struct List: AsyncParsableCommand {
@@ -198,6 +198,41 @@ struct Transactions: AsyncParsableCommand {
                 lineItems: resolvedLineItems
             )
             try outputJSON(result, format: parent.format)
+        }
+    }
+
+    struct Import: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Create bank downloads, shown as new or matched like Banktivity's own imports",
+            discussion: """
+            Reads a JSON array:
+              [{"date": "2026-01-31", "title": "payee", "transaction_type": "withdrawal",
+                "line_items": [{"account_name": "Checking", "amount": -4.5, "cleared": true,
+                                "details": "the bank's description", "match": "new", "memo": null},
+                               {"account_id": 12, "amount": 4.5}]}]
+            A line with "details" gets an import record; "match" is new (default) or matched.
+            Everything is saved together: on an error, nothing is created.
+            """)
+
+        @OptionGroup var parent: GlobalOptions
+
+        @Option(name: .long, help: "JSON file to import, or - for standard input")
+        var file: String
+
+        func run() async throws {
+            let input = file == "-"
+                ? FileHandle.standardInput.readDataToEndOfFile()
+                : try Data(contentsOf: URL(fileURLWithPath: (file as NSString).expandingTildeInPath))
+            let imported = try ImportedTransaction.decode(input)
+
+            let path = try BanktivityCLI.resolveVaultPath(vault: parent.vault)
+            let container = try BanktivityCLI.createContainer(vaultPath: path)
+            let writeGuard = BanktivityCLI.createWriteGuard(vaultPath: path)
+            try await guardWrite(writeGuard)
+
+            let transactions = TransactionRepository(
+                container: container, lineItemRepo: LineItemRepository(container: container))
+            try outputJSON(try transactions.importAll(imported), format: parent.format)
         }
     }
 
