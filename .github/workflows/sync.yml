@@ -27,7 +27,7 @@ jobs:
     outputs:
       needed: ${{ steps.compare.outputs.needed }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Look for commits that aren't merged or published yet
@@ -49,10 +49,10 @@ jobs:
   publish:
     needs: check
     if: needs.check.outputs.needed == 'true'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Merge the original project
@@ -72,12 +72,31 @@ jobs:
       - name: Test
         run: make test
       - name: Build
+        # one architecture at a time, then joined: building both at once depends on the Xcode version
         run: |
-          make package
-          mkdir out
-          cp /tmp/banktivity-swift-mcp-v*-macos-universal.tar.gz out/banktivity-macos-universal.tar.gz
+          mkdir -p out stage
+          for arch in arm64 x86_64; do
+            swift build -c release --arch "$arch"
+            bin="$(swift build -c release --arch "$arch" --show-bin-path)"
+            mkdir -p "stage/$arch"
+            cp "$bin/banktivity-cli" "$bin/banktivity-mcp" "stage/$arch/"
+          done
+          for b in banktivity-cli banktivity-mcp; do
+            lipo -create -output "stage/$b" "stage/arm64/$b" "stage/x86_64/$b"
+            codesign -f -s - --identifier "com.flinter.$b" "stage/$b"
+          done
+          tar czf out/banktivity-macos-universal.tar.gz -C stage banktivity-cli banktivity-mcp
           (cd out && shasum -a 256 banktivity-macos-universal.tar.gz > banktivity-macos-universal.tar.gz.sha256)
-          .build/apple/Products/Release/banktivity-cli transactions import --help | grep -q -- --file
+      - name: Check the archive
+        run: |
+          mkdir unpacked
+          (cd out && shasum -a 256 -c banktivity-macos-universal.tar.gz.sha256)
+          tar xzf out/banktivity-macos-universal.tar.gz -C unpacked
+          lipo -archs unpacked/banktivity-cli > archs.txt
+          grep -q arm64 archs.txt
+          grep -q x86_64 archs.txt
+          unpacked/banktivity-cli transactions import --help > help.txt
+          grep -q -- --file help.txt
       - name: Publish
         run: |
           git push origin HEAD:main
