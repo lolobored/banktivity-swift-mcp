@@ -129,7 +129,7 @@ func registerSecurityTools(
     // import_security_prices
     registry.register(
         name: "import_security_prices",
-        description: "Import security prices from a CSV file. Supports Yahoo Finance format (Date,Open,High,Low,Close,Adj Close,Volume), OHLCV (6 cols), or simple Date,Close (2 cols). Duplicate dates are skipped.",
+        description: "Import security prices from a CSV file. Supports Yahoo Finance format (Date,Open,High,Low,Close,Adj Close,Volume), OHLCV (6 cols), or simple Date,Close (2 cols). Dates that already have a price are skipped, unless update_existing is set.",
         inputSchema: ToolHelpers.schema(
             properties: [
                 "file_path": ToolHelpers.property(type: "string", description: "Path to the CSV file"),
@@ -137,6 +137,7 @@ func registerSecurityTools(
                 "id": ToolHelpers.property(type: "number", description: "Security ID (alternative to symbol)"),
                 "has_header": ToolHelpers.property(type: "boolean", description: "Whether the CSV has a header row (default: true)"),
                 "date_format": ToolHelpers.property(type: "string", description: "Date format string (default: yyyy-MM-dd)"),
+                "update_existing": ToolHelpers.property(type: "boolean", description: "Replace the price of a date that already has a different one (default: false)"),
             ],
             required: ["file_path"]
         )
@@ -157,7 +158,8 @@ func registerSecurityTools(
             filePath: filePath,
             symbol: symbol, id: id,
             hasHeader: hasHeader,
-            dateFormat: dateFormat
+            dateFormat: dateFormat,
+            updateExisting: ToolHelpers.getBool(arguments, key: "update_existing", default: false)
         )
         return try ToolHelpers.jsonResponse(result)
     }

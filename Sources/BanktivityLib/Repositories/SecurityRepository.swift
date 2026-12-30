@@ -1251,12 +1251,16 @@ public final class SecurityRepository: BaseRepository, @unchecked Sendable {
         return result.trade
     }
 
+    /// Import prices from a CSV file. A date that already has a price is skipped,
+    /// unless `updateExisting` is set and the file's price differs: then the
+    /// existing row is changed in place.
     public func importPricesFromCSV(
         filePath: String,
         symbol: String? = nil,
         id: Int? = nil,
         hasHeader: Bool = true,
-        dateFormat: String = "yyyy-MM-dd"
+        dateFormat: String = "yyyy-MM-dd",
+        updateExisting: Bool = false
     ) throws -> PriceImportResultDTO {
         struct ImportSecInfo: Sendable {
             let symbol: String
@@ -1310,23 +1314,27 @@ public final class SecurityRepository: BaseRepository, @unchecked Sendable {
                 priceItem.setValue(securityUniqueId, forKey: "pSecurityID")
             }
 
-            // Load existing dates for dedup
+            // Load existing prices by date, for dedup and updates
             let existingPriceRequest = NSFetchRequest<NSManagedObject>(entityName: "SecurityPrice")
             existingPriceRequest.predicate = NSPredicate(format: "pSecurityPriceItem == %@", priceItem)
             let existingPrices = try ctx.fetch(existingPriceRequest)
-            var existingDates = Set<Int32>()
+            var existingByDate: [Int32: [NSManagedObject]] = [:]
             for p in existingPrices {
                 let d = (p.value(forKey: "pDate") as? Int32) ?? 0
-                existingDates.insert(d)
+                existingByDate[d, default: []].append(p)
             }
 
             var imported = 0
+            var updated = 0
             var skipped = 0
-            var allDates = existingDates
+            var allDates = Set(existingByDate.keys)
 
             for row in parsedRows {
-                if existingDates.contains(row.date) {
-                    skipped += 1
+                if let existing = existingByDate[row.date] {
+                    // No short-circuit: a date can have several rows, and all must agree
+                    let changed = updateExisting
+                        && existing.map { Self.updatePrice($0, from: row) }.contains(true)
+                    if changed { updated += 1 } else { skipped += 1 }
                     continue
                 }
 
@@ -1370,6 +1378,7 @@ public final class SecurityRepository: BaseRepository, @unchecked Sendable {
             return PriceImportResultDTO(
                 securitySymbol: securitySymbol,
                 imported: imported,
+                updated: updated,
                 skipped: skipped,
                 totalPrices: allDates.count,
                 dateRangeBegin: dateRangeBegin,
@@ -2342,6 +2351,40 @@ public final class SecurityRepository: BaseRepository, @unchecked Sendable {
         let close: Double
         let adjustedClose: Double?
         let volume: Double
+        /// The file only has a close; the other fields are derived from it.
+        let closeOnly: Bool
+    }
+
+    /// Bring an existing `SecurityPrice` in line with a CSV row, and return
+    /// whether anything changed. A close-only row keeps the open, high, low and
+    /// volume, unless the three prices were themselves derived from the old close.
+    private static func updatePrice(_ price: NSManagedObject, from row: ParsedPriceRow) -> Bool {
+        var values: [(key: String, value: Double)] = [
+            ("pClosePrice", row.close),
+            ("pAdjustedClosePrice", row.adjustedClose ?? row.close),
+        ]
+        let ohl = [("pOpenPrice", row.open), ("pHighPrice", row.high), ("pLowPrice", row.low)]
+        if row.closeOnly {
+            // A differing adjusted close alone (dividends, splits) is not another price
+            let oldClose = doubleValue(price, "pClosePrice")
+            guard !samePrice(oldClose, row.close) else { return false }
+            if ohl.allSatisfy({ samePrice(doubleValue(price, $0.0), oldClose) }) {
+                values += ohl
+            }
+        } else {
+            values += ohl
+            values.append(("pVolume", row.volume))
+        }
+        let changes = values.filter { !samePrice(doubleValue(price, $0.key), $0.value) }
+        for change in changes {
+            price.setValue(change.value as NSNumber, forKey: change.key)
+        }
+        return !changes.isEmpty
+    }
+
+    /// Equal but for the rounding of a stored value.
+    private static func samePrice(_ a: Double, _ b: Double) -> Bool {
+        abs(a - b) <= 1e-9 * max(abs(a), abs(b))
     }
 
     private static func parseCSV(_ content: String, hasHeader: Bool, dateFormat: String) -> [ParsedPriceRow] {
@@ -2398,21 +2441,21 @@ public final class SecurityRepository: BaseRepository, @unchecked Sendable {
         switch map {
         case .dateClose:
             guard cols.count >= 2, let close = Double(cols[1]) else { return nil }
-            return ParsedPriceRow(date: date, open: close, high: close, low: close, close: close, adjustedClose: nil, volume: 0)
+            return ParsedPriceRow(date: date, open: close, high: close, low: close, close: close, adjustedClose: nil, volume: 0, closeOnly: true)
 
         case .dateOHLCV:
             guard cols.count >= 6,
                   let open = Double(cols[1]), let high = Double(cols[2]),
                   let low = Double(cols[3]), let close = Double(cols[4]),
                   let volume = Double(cols[5]) else { return nil }
-            return ParsedPriceRow(date: date, open: open, high: high, low: low, close: close, adjustedClose: nil, volume: volume)
+            return ParsedPriceRow(date: date, open: open, high: high, low: low, close: close, adjustedClose: nil, volume: volume, closeOnly: false)
 
         case .yahooFinance:
             guard cols.count >= 7,
                   let open = Double(cols[1]), let high = Double(cols[2]),
                   let low = Double(cols[3]), let close = Double(cols[4]),
                   let adjClose = Double(cols[5]), let volume = Double(cols[6]) else { return nil }
-            return ParsedPriceRow(date: date, open: open, high: high, low: low, close: close, adjustedClose: adjClose, volume: volume)
+            return ParsedPriceRow(date: date, open: open, high: high, low: low, close: close, adjustedClose: adjClose, volume: volume, closeOnly: false)
         }
     }
 

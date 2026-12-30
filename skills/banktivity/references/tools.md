@@ -1100,7 +1100,7 @@ Update SecurityLineItem fields (shares, price per share, amount, security) on an
 ```
 
 ### import_security_prices
-Import security prices from a CSV file. Supports Yahoo Finance format, OHLCV (6 cols), or simple Date,Close (2 cols). Duplicate dates are skipped.
+Import security prices from a CSV file. Supports Yahoo Finance format, OHLCV (6 cols), or simple Date,Close (2 cols). Dates that already have a price are skipped, unless update_existing is set.
 
 ```json
 {
@@ -1109,7 +1109,8 @@ Import security prices from a CSV file. Supports Yahoo Finance format, OHLCV (6 
     "symbol": { "type": "string", "description": "Security ticker symbol (e.g. AAPL)" },
     "id": { "type": "number", "description": "Security ID (alternative to symbol)" },
     "has_header": { "type": "boolean", "description": "Whether the CSV has a header row (default: true)" },
-    "date_format": { "type": "string", "description": "Date format string (default: yyyy-MM-dd)" }
+    "date_format": { "type": "string", "description": "Date format string (default: yyyy-MM-dd)" },
+    "update_existing": { "type": "boolean", "description": "Replace the price of a date that already has a different one (default: false)" }
   },
   "required": ["file_path"]
 }
