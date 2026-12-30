@@ -49,58 +49,15 @@ jobs:
   publish:
     needs: check
     if: needs.check.outputs.needed == 'true'
-    # Intel: GitHub is short of arm64 Macs, and jobs asking for one were dropped after 15 min
-    runs-on: macos-26-intel
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-      - name: Merge the original project
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git fetch --no-tags "$UPSTREAM" main
-          if ! git merge-base --is-ancestor FETCH_HEAD HEAD; then
-            git merge --no-ff -m "Merge the original project" FETCH_HEAD
-            # a workflow may not push changes to workflows
-            if ! git diff --quiet HEAD^1 HEAD -- .github/workflows; then
-              git rm -rqf --ignore-unmatch .github/workflows
-              git checkout HEAD^1 -- .github/workflows
-              git commit -q --amend --no-edit
-            fi
-          fi
-      - name: Test
-        run: make test
-      - name: Build
-        # one architecture at a time, then joined: building both at once depends on the Xcode version
-        run: |
-          mkdir -p out stage
-          for arch in arm64 x86_64; do
-            swift build -c release --arch "$arch"
-            bin="$(swift build -c release --arch "$arch" --show-bin-path)"
-            mkdir -p "stage/$arch"
-            cp "$bin/banktivity-cli" "$bin/banktivity-mcp" "stage/$arch/"
-          done
-          for b in banktivity-cli banktivity-mcp; do
-            lipo -create -output "stage/$b" "stage/arm64/$b" "stage/x86_64/$b"
-            codesign -f -s - --identifier "com.flinter.$b" "stage/$b"
-          done
-          tar czf out/banktivity-macos-universal.tar.gz -C stage banktivity-cli banktivity-mcp
-          (cd out && shasum -a 256 banktivity-macos-universal.tar.gz > banktivity-macos-universal.tar.gz.sha256)
-      - name: Check the archive
-        run: |
-          mkdir unpacked
-          (cd out && shasum -a 256 -c banktivity-macos-universal.tar.gz.sha256)
-          tar xzf out/banktivity-macos-universal.tar.gz -C unpacked
-          lipo -archs unpacked/banktivity-cli > archs.txt
-          grep -q arm64 archs.txt
-          grep -q x86_64 archs.txt
-          unpacked/banktivity-cli transactions import --help > help.txt
-          grep -q -- --file help.txt
-      - name: Publish
-        run: |
-          git push origin HEAD:main
-          tag="build-$(date -u +%Y%m%d-%H%M%S)"
-          gh release create "$tag" out/* --target "$(git rev-parse HEAD)" --title "$tag" --latest \
-            --notes "Built from $(git rev-parse --short HEAD), which includes the original project up to $(git rev-parse --short FETCH_HEAD)."
+    uses: ./.github/workflows/publish.yml
+    with:
+      machine: macos-26
+
+  # GitHub is sometimes short of arm64 Macs, and drops a job that got none after 15 minutes.
+  # Only then is an Intel one used: a failed test or build is not tried again.
+  publish-intel:
+    needs: [check, publish]
+    if: ${{ !cancelled() && needs.check.outputs.needed == 'true' && needs.publish.outputs.started != 'true' }}
+    uses: ./.github/workflows/publish.yml
+    with:
+      machine: macos-26-intel
