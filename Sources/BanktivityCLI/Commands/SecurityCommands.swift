@@ -181,6 +181,9 @@ struct Securities: AsyncParsableCommand {
         @Option(name: .long, help: "Date format (default: yyyy-MM-dd)")
         var dateFormat: String = "yyyy-MM-dd"
 
+        @Flag(name: .long, help: "Replace the price of a date that already has a different one (default: skip the date)")
+        var updateExisting: Bool = false
+
         func run() async throws {
             let path = try BanktivityCLI.resolveVaultPath(vault: parent.vault)
             let container = try BanktivityCLI.createContainer(vaultPath: path)
@@ -193,7 +196,8 @@ struct Securities: AsyncParsableCommand {
                 filePath: file,
                 symbol: symbol, id: id,
                 hasHeader: !noHeader,
-                dateFormat: dateFormat
+                dateFormat: dateFormat,
+                updateExisting: updateExisting
             )
             try outputJSON(result, format: parent.format)
         }

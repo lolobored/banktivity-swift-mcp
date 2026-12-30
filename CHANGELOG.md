@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Updating prices:** `securities import-prices --update-existing` / `import_security_prices` with `update_existing` replaces the price of a date that already has a different one, in place, and reports the count as `updated`. Without it such dates are still skipped
+
 ## v0.19.0 (2026-11-28)
 
 ### Fixed
