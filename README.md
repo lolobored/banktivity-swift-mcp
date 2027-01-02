@@ -126,6 +126,14 @@ In `transactions import`, a dividend paid into another account has an `income` i
  "security": {"symbol": "ABC", "income": 50.25}}
 ```
 
+A dividend reinvested in the same security has the `shares` it bought and their `price_per_share`. Its other lines are categories, and the account's cash doesn't change:
+
+```json
+{"date": "2026-12-31", "title": "Dividend ABC", "transaction_type": "dividend", "line_items": [
+  {"account_name": "Funds", "amount": 30.0, "security": {"symbol": "ABC", "shares": 25, "price_per_share": 1.2}},
+  {"account_name": "Investment Income", "amount": -30.0}]}
+```
+
 A sell whose proceeds go to a category, such as a fee paid by selling units, has that category's line too. The investment account's amount is minus the proceeds, and its cash doesn't change:
 
 ```json

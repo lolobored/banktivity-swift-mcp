@@ -303,6 +303,72 @@ struct TransactionImportInvestmentTests {
         #expect(try f.transactions.list().isEmpty)
     }
 
+    /// A dividend that bought units of the fund itself.
+    private nonisolated static func reinvested(
+        _ type: String = "dividend", amount: String = "30",
+        security: String = #"{"symbol":"FUND","shares":25,"price_per_share":1.2}"#,
+        category: String? = #"{"account_name":"Investment Income","amount":-30}"#
+    ) -> String {
+        let funds = #"{"account_name":"Funds","amount":\#(amount),"cleared":true,"details":"Regular AMC","#
+            + #""match":"new","security":\#(security)}"#
+        let lines = [funds, category].compactMap { $0 }.joined(separator: ",")
+        return #"[{"date":"2026-12-31","title":"Dividend FUND","transaction_type":"\#(type)","line_items":[\#(lines)]}]"#
+    }
+
+    @Test("A reinvested dividend is stored as Banktivity does")
+    func reinvestedDividend() throws {
+        let f = try fixture()
+        defer { TestVaultHelper.cleanup(f.vault) }
+
+        let created = try importJSON(f, Self.reinvested())
+
+        let transaction = try #require(created.first)
+        #expect(transaction.transactionType == "Dividend")
+        // no balancing line
+        #expect(transaction.lineItems.count == 2)
+        let funds = try #require(transaction.lineItems.first { $0.accountId == f.funds.id })
+        let category = try #require(transaction.lineItems.first { $0.accountId == f.dividends })
+        #expect(funds.amount == 30)
+        #expect(funds.cleared)
+        // the account's cash doesn't move
+        #expect(funds.runningBalance == 0)
+        #expect(category.amount == -30)
+        let categoryID = try #require(try uniqueID(f, category.id))
+        let values = try storedValues(f)
+        #expect(values == [
+            "pShares": "25", "pAmount": "-30", "pPricePerShare": "1.2", "pCommission": "0", "pIncome": "30",
+            "pPriceMultiplier": "1", "pDistributionType": "3", "pIncomeCategoryLineItemID": categoryID,
+        ])
+        #expect(try #require(try self.record(f, funds.id)).details == "Regular AMC")
+        let trade = try #require(try f.securities.getTrades(accountId: f.funds.id).first)
+        #expect(trade.type == "Dividend")
+        #expect(trade.shares == 25)
+        #expect(trade.amount == -30)
+        #expect(try f.securities.getIncome(accountId: f.funds.id).first?.amount == 30)
+    }
+
+    @Test("A reinvested dividend whose figures disagree is refused", arguments: [
+        (reinvested(security: #"{"symbol":"FUND","shares":25}"#), "positive shares and price_per_share"),
+        (reinvested(security: #"{"symbol":"FUND","price_per_share":1.2}"#), "positive shares and price_per_share"),
+        (reinvested(security: #"{"symbol":"FUND","shares":0,"price_per_share":1.2}"#), "positive shares"),
+        (reinvested(security: #"{"symbol":"FUND","shares":-25,"price_per_share":1.2}"#), "positive shares"),
+        (reinvested(security: #"{"symbol":"FUND","shares":25,"price_per_share":1.2,"fee":1}"#), "no fee"),
+        (reinvested(amount: "31", category: #"{"account_name":"Investment Income","amount":-31}"#), "doesn't agree"),
+        (reinvested(amount: "-30", category: #"{"account_name":"Investment Income","amount":30}"#), "must be positive"),
+        (reinvested(category: #"{"account_name":"Investment Income","amount":-29}"#), "must add up to -30"),
+        (reinvested(category: nil), "must add up to -30"),
+        (reinvested(category: #"{"account_name":"Checking","amount":-30}"#), "must be categories"),
+        (reinvested("interest-income"), "no shares"),
+    ])
+    func refusedReinvested(bad: String, reason: String) throws {
+        let f = try fixture()
+        defer { TestVaultHelper.cleanup(f.vault) }
+
+        let error = #expect(throws: ToolError.self) { _ = try importJSON(f, bad) }
+        #expect(error.map { "\($0)" }?.contains(reason) == true)
+        #expect(try f.transactions.list().isEmpty)
+    }
+
     @Test("A sale's cash is net of the fee, which is stored negative")
     func sell() throws {
         let f = try fixture()

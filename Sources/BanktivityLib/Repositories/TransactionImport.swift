@@ -127,6 +127,7 @@ extension TransactionRepository {
         let isTrade = investmentType == 100 || investmentType == 101
         // its proceeds go to categories, such as a fee, and not to the account
         let isPaidOut = isTrade && input.lineItems.count > 1
+        let isReinvested = input.lineItems.contains { $0.security.map(Self.isReinvested) ?? false } && !isTrade
 
         let transaction = Self.createObject(entityName: "Transaction", in: ctx)
         let uniqueID = Self.generateUUID()
@@ -144,6 +145,7 @@ extension TransactionRepository {
         var lineAccounts: [NSManagedObjectID] = []
         var paidElsewhere: (income: Decimal, account: NSManagedObjectID, securityLine: NSManagedObject)?
         var categoryLine: NSManagedObject?
+        var reinvestedLine: NSManagedObject?
 
         for item in input.lineItems {
             guard let id = item.accountId ?? item.accountName.flatMap({ accountIds[$0] }),
@@ -167,8 +169,9 @@ extension TransactionRepository {
                 guard (AccountClass.investment...AccountClass.hsaInvestment).contains(accountClass) else {
                     throw ToolError.invalidInput("\(Self.stringValue(account, "pName")) is not an investment account")
                 }
-            } else if isPaidOut && !isCategory {
-                throw ToolError.invalidInput("The other lines of a sell must be categories")
+            } else if (isPaidOut || isReinvested) && !isCategory {
+                throw ToolError.invalidInput(
+                    "The other lines of a \(isPaidOut ? "sell" : "reinvested dividend") must be categories")
             }
 
             let line = insertLine(amount: item.amount, account: account, of: transaction, in: ctx)
@@ -179,6 +182,7 @@ extension TransactionRepository {
                 let securityLine = try insertSecurityLine(
                     security, type: investmentType, cash: isPaidOut ? -item.amount : item.amount, of: line, in: ctx)
                 if isPaidOut { securityLine.setValue(2 as NSNumber, forKey: "pDistributionType") }
+                if isReinvested { reinvestedLine = securityLine }
                 if let income = security.income { paidElsewhere = (income, account.objectID, securityLine) }
             }
             if let details = item.details {
@@ -199,6 +203,7 @@ extension TransactionRepository {
             let balancingLine = insertLine(amount: -total, account: nil, of: transaction, in: ctx)
             categoryLine = categoryLine ?? balancingLine
         }
+        reinvestedLine?.setValue(categoryLine?.value(forKey: "pUniqueID"), forKey: "pIncomeCategoryLineItemID")
         if let paidElsewhere {
             guard lineAccounts.filter({ $0 == paidElsewhere.account }).count == 1 else {
                 throw ToolError.invalidInput(
@@ -222,6 +227,39 @@ extension TransactionRepository {
 
     /// The base type of an investment transaction, after checking that its figures agree. Nil for a
     /// cash transaction.
+    /// A dividend with units is one that bought them, rather than being paid out.
+    private static func isReinvested(_ security: ImportedSecurity) -> Bool {
+        security.income == nil && (security.shares != nil || security.pricePerShare != nil)
+    }
+
+    /// How far units x price can be from the real amount: funds are priced to 4 decimals, and their units
+    /// often have 2.
+    private static func rounding(shares: Decimal, price: Decimal) -> Decimal {
+        Decimal(string: "0.01")! + shares * Decimal(string: "0.00005")! + price * Decimal(string: "0.005")!
+    }
+
+    private func validateReinvested(
+        _ input: ImportedTransaction, line: ImportedLine, security: ImportedSecurity
+    ) throws {
+        guard let shares = security.shares, shares > 0, let price = security.pricePerShare, price > 0 else {
+            throw ToolError.invalidInput("A reinvested dividend needs positive shares and price_per_share")
+        }
+        guard (security.fee ?? 0) == 0 else {
+            throw ToolError.invalidInput("A reinvested dividend has no fee")
+        }
+        guard line.amount > 0 else {
+            throw ToolError.invalidInput("The amount of a reinvested dividend must be positive")
+        }
+        guard abs(line.amount - shares * price) <= Self.rounding(shares: shares, price: price) else {
+            throw ToolError.invalidInput("The amount \(line.amount) doesn't agree with \(shares) x \(price)")
+        }
+        let categories = input.lineItems.filter { $0.security == nil }.reduce(Decimal.zero) { $0 + $1.amount }
+        guard categories == -line.amount else {
+            throw ToolError.invalidInput(
+                "The categories of a reinvested dividend must add up to \(-line.amount), not to \(categories)")
+        }
+    }
+
     private func investmentBaseType(_ input: ImportedTransaction) throws -> Int? {
         let lines = input.lineItems.filter { $0.security != nil }
         guard let line = lines.first, let security = line.security else { return nil }
@@ -229,6 +267,10 @@ extension TransactionRepository {
             throw ToolError.invalidInput("Only one line can have a security")
         }
         let name = input.transactionType?.lowercased() ?? ""
+        if name == "dividend", Self.isReinvested(security) {
+            try validateReinvested(input, line: line, security: security)
+            return 301
+        }
         if let incomeType = SecurityRepository.incomeBaseTypes[name] {
             if let income = security.income {
                 guard line.amount == 0 else {
@@ -276,11 +318,7 @@ extension TransactionRepository {
             }
         }
         let expected = (name == "sell" ? shares * price : -(shares * price)) - fee
-        // funds are priced to 4 decimals and their units often have 2, so units x price can be this far
-        // from the real amount
-        let rounding = Decimal(string: "0.01")! + shares * Decimal(string: "0.00005")!
-            + price * Decimal(string: "0.005")!
-        guard abs(cash - expected) <= rounding else {
+        guard abs(cash - expected) <= Self.rounding(shares: shares, price: price) else {
             throw ToolError.invalidInput(
                 "The amount \(cash) doesn't agree with \(shares) x \(price) and a fee of \(fee)")
         }
@@ -289,7 +327,7 @@ extension TransactionRepository {
 
     /// Holds what an investment line is about. For a trade, its amount is what moves the account's
     /// cash, and a fee is stored negative, as Banktivity does for a buy and a sell alike. Income paid into
-    /// another account has distribution type 2, which keeps it out of the account's cash.
+    /// another account has distribution type 2, and a reinvested dividend 3: both stay out of the account's cash.
     private func insertSecurityLine(
         _ input: ImportedSecurity, type: Int, cash: Decimal,
         of line: NSManagedObject, in ctx: NSManagedObjectContext
@@ -305,6 +343,7 @@ extension TransactionRepository {
         }
 
         let isTrade = type == 100 || type == 101
+        let isReinvested = !isTrade && Self.isReinvested(input)
         let shares = input.shares ?? 0
         let securityLine = Self.createObject(entityName: "SecurityLineItem", in: ctx)
         func set(_ value: Decimal, _ key: String) {
@@ -319,9 +358,11 @@ extension TransactionRepository {
             securityLine.setValue(2 as NSNumber, forKey: "pDistributionType")
         } else {
             set(type == 101 ? -shares : shares, "pShares")
-            set(isTrade ? cash : 0, "pAmount")
+            // what a reinvested dividend earned was spent on its units
+            set(isTrade ? cash : isReinvested ? -cash : 0, "pAmount")
             set(isTrade ? 0 : cash, "pIncome")
             set(0 - (input.fee ?? 0), "pCommission")
+            if isReinvested { securityLine.setValue(3 as NSNumber, forKey: "pDistributionType") }
             // Never 0: other devices write it into the security's price history.
             securityLine.setValue(input.pricePerShare.map { $0 as NSDecimalNumber }, forKey: "pPricePerShare")
         }
