@@ -119,6 +119,13 @@ banktivity-cli securities import-prices --symbol AAPL --file prices.csv --update
 banktivity-cli export turtle --output vault.ttl
 ```
 
+In `transactions import`, a dividend paid into another account has an `income` in the investment account's line, whose amount is 0. The lines of the other accounts must add up to the income:
+
+```json
+{"account_name": "Funds", "amount": 0, "cleared": true,
+ "security": {"symbol": "ABC", "income": 50.25}}
+```
+
 | Group | Subcommands |
 |---|---|
 | `accounts` | `list`, `balance`, `net-worth`, `spending`, `income`, `summary`, `create`, `recalc-balances` |
