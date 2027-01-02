@@ -46,11 +46,75 @@ jobs:
         if: github.event_name == 'schedule'
         run: gh api -X PUT "repos/$GITHUB_REPOSITORY/actions/workflows/sync.yml/enable"
 
-  publish:
+  # GitHub is often short of arm64 Macs. It drops a job that got none after 15 minutes, and that
+  # fails the whole run. So the arm64 one is tried in a run of its own, which this job starts and
+  # watches: without a machine after 5 minutes it's cancelled and deleted, and the Intel one is used.
+  # A failed test or build fails this job, and is not tried again on Intel.
+  publish-arm:
     needs: check
     if: needs.check.outputs.needed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      machine_found: ${{ steps.arm.outputs.machine_found }}
+    env:
+      GH_REPO: ${{ github.repository }}
+      REQUEST: ${{ github.run_id }}-${{ github.run_attempt }}
+    steps:
+      - name: Publish from an arm64 Mac, if there is one
+        id: arm
+        run: |
+          gh workflow run publish.yml --ref main -f machine=macos-26 -f request="$REQUEST"
+          id=
+          for _ in $(seq 30); do
+            sleep 2
+            id="$(gh run list --workflow publish.yml --event workflow_dispatch --limit 20 \
+              --json databaseId,displayTitle \
+              --jq "[.[] | select(.displayTitle | endswith(\"($REQUEST)\"))][0].databaseId // empty" || true)"
+            [ -z "$id" ] || break
+          done
+          [ -n "$id" ] || { echo "::error::The run to publish from an arm64 Mac can't be found"; exit 1; }
+          echo "Started $GITHUB_SERVER_URL/$GH_REPO/actions/runs/$id"
+
+          state() {
+            for _ in $(seq 5); do
+              gh run view "$id" --json status,conclusion,jobs --jq "$1" && return
+              sleep 5
+            done
+            echo "::error::The state of run $id can't be read" >&2
+            return 1
+          }
+          # a job has a start time before it has a machine: only its steps tell
+          found='[.jobs[].steps[]? | select(.status != "queued" and .status != "pending")] | length > 0'
+
+          for _ in $(seq 30); do
+            [ "$(state "$found")" != true ] || break
+            sleep 10
+          done
+          if [ "$(state "$found")" != true ]; then
+            echo "No arm64 Mac after 5 minutes: using an Intel one"
+            gh run cancel "$id" || true
+            for _ in $(seq 30); do
+              [ "$(state .status)" != completed ] || break
+              sleep 5
+            done
+            # it must be over before another one publishes
+            [ "$(state .status)" = completed ] || { echo "::error::Run $id doesn't stop"; exit 1; }
+            if [ "$(state .conclusion)" != success ]; then
+              gh run delete "$id" || true
+              echo "machine_found=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          echo "machine_found=true" >> "$GITHUB_OUTPUT"
+          while [ "$(state .status)" != completed ]; do sleep 15; done
+          conclusion="$(state .conclusion)"
+          echo "Ended: $conclusion"
+          [ "$conclusion" = success ]
+
+  publish-intel:
+    needs: publish-arm
+    if: needs.publish-arm.outputs.machine_found == 'false'
     uses: ./.github/workflows/publish.yml
     with:
-      # Slower than an arm64 one (macos-26), but GitHub is often short of those: it then drops the
-      # job after 15 minutes, which fails the run even if another machine publishes afterwards.
       machine: macos-26-intel

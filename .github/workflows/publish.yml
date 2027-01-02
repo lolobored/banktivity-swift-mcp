@@ -1,14 +1,29 @@
 name: Publish
 
-# Tests, builds and publishes on the given machine. Called by sync.yml.
+# Tests, builds and publishes on the given machine. Called or started by sync.yml.
+
+run-name: Publish from ${{ inputs.machine }} (${{ inputs.request }})
 
 on:
+  workflow_dispatch:
+    inputs:
+      machine:
+        description: Label of the GitHub machine to run on
+        type: string
+        required: true
+      request:
+        description: Tells sync.yml which run is the one it started
+        type: string
+        default: by hand
   workflow_call:
     inputs:
       machine:
         description: Label of the GitHub machine to run on
         type: string
         required: true
+
+permissions:
+  contents: write
 
 env:
   UPSTREAM: https://github.com/sflinter/banktivity-swift-mcp.git
