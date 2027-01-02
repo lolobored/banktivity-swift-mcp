@@ -211,6 +211,13 @@ struct Transactions: AsyncParsableCommand {
                                 "details": "the bank's description", "match": "new", "memo": null},
                                {"account_id": 12, "amount": 4.5}]}]
             A line with "details" gets an import record; "match" is new (default) or matched.
+            A dividend, buy or sell adds a "security" to the investment account's line, whose amount
+            is what the account's cash changed by:
+              {"transaction_type": "sell", ...
+                "line_items": [{"account_name": "Funds", "amount": 995.0, ...
+                                "security": {"symbol": "ABC", "shares": 100,
+                                             "price_per_share": 10.0, "fee": 5.0}}]}
+            Shares and fee are always positive. Income only has a symbol, and may have a category line.
             Everything is saved together: on an error, nothing is created.
             """)
 

@@ -16,6 +16,22 @@ public enum ImportMatch: String, Codable, Sendable {
     }
 }
 
+/// The fund or share behind an investment account's line. The line's amount is what the account's
+/// cash changed by, so after the fee.
+public struct ImportedSecurity: Codable, Sendable {
+    public let symbol: String
+    /// Units bought or sold, always positive: the transaction type says which. None for income.
+    public let shares: Decimal?
+    public let pricePerShare: Decimal?
+    /// What the trade cost on top of (or was taken off) units x price, always positive.
+    public let fee: Decimal?
+
+    enum CodingKeys: String, CodingKey {
+        case symbol, shares, fee
+        case pricePerShare = "price_per_share"
+    }
+}
+
 public struct ImportedLine: Codable, Sendable {
     public let accountId: Int?
     public let accountName: String?
@@ -26,18 +42,21 @@ public struct ImportedLine: Codable, Sendable {
     public let details: String?
     /// `new` when omitted. Only used with `details`.
     public let match: ImportMatch?
+    /// Makes the transaction an investment one. Only on a line of an investment account.
+    public let security: ImportedSecurity?
 
     enum CodingKeys: String, CodingKey {
         case accountId = "account_id"
         case accountName = "account_name"
-        case amount, memo, cleared, details, match
+        case amount, memo, cleared, details, match, security
     }
 }
 
 public struct ImportedTransaction: Codable, Sendable {
     public let date: String
     public let title: String
-    /// A cash type such as `withdrawal`. Inferred from the lines when omitted.
+    /// A cash type such as `withdrawal`, inferred from the lines when omitted. With a security:
+    /// `buy`, `sell` or an income type such as `dividend`, which has to be given.
     public let transactionType: String?
     public let lineItems: [ImportedLine]
 
@@ -101,6 +120,8 @@ extension TransactionRepository {
         guard !input.lineItems.isEmpty else {
             throw ToolError.missingParameter("At least one line item is required")
         }
+        let investmentType = try investmentBaseType(input)
+        let isTrade = investmentType == 100 || investmentType == 101
 
         let transaction = Self.createObject(entityName: "Transaction", in: ctx)
         let uniqueID = Self.generateUUID()
@@ -132,10 +153,18 @@ extension TransactionRepository {
                 }
                 currency = currency ?? accountCurrency
             }
+            if item.security != nil {
+                guard (AccountClass.investment...AccountClass.hsaInvestment).contains(accountClass) else {
+                    throw ToolError.invalidInput("\(Self.stringValue(account, "pName")) is not an investment account")
+                }
+            }
 
             let line = insertLine(amount: item.amount, account: account, of: transaction, in: ctx)
             line.setValue(item.memo, forKey: "pMemo")
             line.setValue(item.cleared ?? false, forKey: "pCleared")
+            if let security = item.security, let investmentType {
+                try insertSecurityLine(security, type: investmentType, cash: item.amount, of: line, in: ctx)
+            }
             if let details = item.details {
                 insertSource(details: details, match: item.match ?? .new, date: input.date, amount: item.amount, of: line, in: ctx)
             }
@@ -145,22 +174,107 @@ extension TransactionRepository {
             throw ToolError.invalidInput("At least one line must be in a bank account that has a currency")
         }
         transaction.setValue(currency, forKey: "pCurrency")
-        if total != 0 {
+        if isTrade {
+            // Banktivity leaves a trade's balancing line at 0: cash comes from the security line.
+            _ = insertLine(amount: 0, account: nil, of: transaction, in: ctx)
+        } else if total != 0 {
             _ = insertLine(amount: -total, account: nil, of: transaction, in: ctx)
         }
 
         let type = input.transactionType ?? (bankAccounts.count > 1 ? "transfer" : bankNet < 0 ? "withdrawal" : "deposit")
-        transaction.setValue(try cashTransactionType(type, in: ctx), forKey: "pTransactionType")
+        let typeRow = try investmentType.map { try transactionType(type, baseType: $0, in: ctx) }
+            ?? cashTransactionType(type, in: ctx)
+        transaction.setValue(typeRow, forKey: "pTransactionType")
         return uniqueID
     }
 
-    /// The vault's row for a cash type. Several can share a base type ("Withdrawal" and "POS"): the
-    /// one named like the type wins, then the oldest.
+    /// The base type of an investment transaction, after checking that its figures agree. Nil for a
+    /// cash transaction.
+    private func investmentBaseType(_ input: ImportedTransaction) throws -> Int? {
+        let lines = input.lineItems.filter { $0.security != nil }
+        guard let line = lines.first, let security = line.security else { return nil }
+        guard lines.count == 1 else {
+            throw ToolError.invalidInput("Only one line can have a security")
+        }
+        let name = input.transactionType?.lowercased() ?? ""
+        if let income = SecurityRepository.incomeBaseTypes[name] {
+            guard line.amount > 0 else {
+                throw ToolError.invalidInput("The amount of a \(name) must be positive")
+            }
+            guard security.shares == nil, security.pricePerShare == nil, security.fee == nil else {
+                throw ToolError.invalidInput("A \(name) has no shares, price or fee")
+            }
+            return Int(income)
+        }
+
+        guard name == "buy" || name == "sell" else {
+            throw ToolError.invalidInput(
+                "A line with a security needs transaction_type buy, sell or one of: \(SecurityRepository.incomeTypeNames)")
+        }
+        guard input.lineItems.count == 1 else {
+            throw ToolError.invalidInput("A \(name) has a single line: its fee goes in the security")
+        }
+        guard let shares = security.shares, shares > 0, let price = security.pricePerShare, price > 0 else {
+            throw ToolError.invalidInput("A \(name) needs positive shares and price_per_share")
+        }
+        let fee = security.fee ?? 0
+        guard fee >= 0 else { throw ToolError.invalidInput("The fee must be positive") }
+        let expected = (name == "sell" ? shares * price : -(shares * price)) - fee
+        // funds are priced to 4 decimals, so units x price can be this far from the real amount
+        let rounding = Decimal(string: "0.01")! + shares * Decimal(string: "0.00005")!
+        guard abs(line.amount - expected) <= rounding else {
+            throw ToolError.invalidInput(
+                "The amount \(line.amount) doesn't agree with \(shares) x \(price) and a fee of \(fee)")
+        }
+        return name == "sell" ? 101 : 100
+    }
+
+    /// Holds what an investment line is about. For a trade, its amount is what moves the account's
+    /// cash, and a fee is stored negative, as Banktivity does for a buy and a sell alike.
+    private func insertSecurityLine(
+        _ input: ImportedSecurity, type: Int, cash: Decimal,
+        of line: NSManagedObject, in ctx: NSManagedObjectContext
+    ) throws {
+        let request = NSFetchRequest<NSManagedObject>(entityName: "Security")
+        request.predicate = NSPredicate(format: "pSymbol ==[c] %@", input.symbol)
+        let found = try ctx.fetch(request)
+        guard let security = found.first else {
+            throw ToolError.notFound("Security not found: \(input.symbol)")
+        }
+        guard found.count == 1 else {
+            throw ToolError.invalidInput("\(found.count) securities have the symbol \(input.symbol)")
+        }
+
+        let isTrade = type == 100 || type == 101
+        let shares = input.shares ?? 0
+        let securityLine = Self.createObject(entityName: "SecurityLineItem", in: ctx)
+        func set(_ value: Decimal, _ key: String) {
+            securityLine.setValue(value as NSDecimalNumber, forKey: key)
+        }
+        set(type == 101 ? -shares : shares, "pShares")
+        set(isTrade ? cash : 0, "pAmount")
+        set(isTrade ? 0 : cash, "pIncome")
+        set(0 - (input.fee ?? 0), "pCommission")
+        set(1, "pPriceMultiplier")
+        // Never 0: other devices write it into the security's price history.
+        securityLine.setValue(input.pricePerShare.map { $0 as NSDecimalNumber }, forKey: "pPricePerShare")
+        securityLine.setValue(security, forKey: "pSecurity")
+        securityLine.setValue(line, forKey: "pLineItem")
+    }
+
     private func cashTransactionType(_ name: String, in ctx: NSManagedObjectContext) throws -> NSManagedObject {
         // Types from 100 on are investments, which need a security.
         guard let baseType = Self.transactionTypeBaseTypeCode(name), baseType < 100 else {
             throw ToolError.invalidInput("\(name) is not a cash transaction type")
         }
+        return try transactionType(name, baseType: baseType, in: ctx)
+    }
+
+    /// The vault's row for a type. Several can share a base type ("Withdrawal" and "POS"): the one
+    /// named like the type wins, then the oldest.
+    private func transactionType(
+        _ name: String, baseType: Int, in ctx: NSManagedObjectContext
+    ) throws -> NSManagedObject {
         let request = NSFetchRequest<NSManagedObject>(entityName: "TransactionType")
         request.predicate = NSPredicate(format: "pBaseType == %d", baseType)
         let rows = try ctx.fetch(request).sorted { Self.extractPK(from: $0.objectID) < Self.extractPK(from: $1.objectID) }

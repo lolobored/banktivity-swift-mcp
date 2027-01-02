@@ -113,6 +113,7 @@ banktivity-cli accounts balance --account-name "Checking"
 banktivity-cli transactions list --account-name "Checking" --start-date 2026-01-01 --limit 10
 banktivity-cli transactions create --account-name "Checking" --date 2026-06-15 --title "Coffee" --amount -4.50 --category-name "Dining"
 banktivity-cli statements status --account-name "Checking"
+banktivity-cli transactions import --file downloads.json   # see --help for the format, investments included
 banktivity-cli securities realized-gains --account-id 41 --start-date 2025-01-01 --end-date 2025-12-31
 banktivity-cli securities import-prices --symbol AAPL --file prices.csv --update-existing
 banktivity-cli export turtle --output vault.ttl
@@ -121,7 +122,7 @@ banktivity-cli export turtle --output vault.ttl
 | Group | Subcommands |
 |---|---|
 | `accounts` | `list`, `balance`, `net-worth`, `spending`, `income`, `summary`, `create`, `recalc-balances` |
-| `transactions` | `list`, `search`, `get`, `create`, `update`, `delete`, `repair-forex`, `sync-info` |
+| `transactions` | `list`, `search`, `get`, `create`, `import`, `update`, `delete`, `repair-forex`, `sync-info` |
 | `line-items` | `get`, `add`, `update`, `delete` |
 | `categories` | `list`, `get`, `tree`, `create`, `delete`, `audit-entities` |
 | `uncategorized` | `list`, `suggest`, `recategorize`, `bulk-recategorize`, `review`, `payee-summary` |
