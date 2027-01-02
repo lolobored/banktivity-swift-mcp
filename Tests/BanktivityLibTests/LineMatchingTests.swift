@@ -212,4 +212,17 @@ struct LineMatchingTests {
         try change(f, f.line.id) { $0.setValue(false, forKey: "pCleared") }
         #expect(refusal { try match(f) }.contains("statement"))
     }
+
+    @Test("An investment line is refused")
+    func investment() throws {
+        let f = try fixture()
+        defer { TestVaultHelper.cleanup(f.vault) }
+        try change(f, f.line.id) { line in
+            let security = NSEntityDescription.insertNewObject(forEntityName: "SecurityLineItem", into: line.managedObjectContext!)
+            line.setValue(security, forKey: "pSecurityLineItem")
+        }
+
+        #expect(refusal { try match(f) }.contains("investment line"))
+        #expect(try f.lines.get(lineItemId: f.line.id)?.cleared == false)
+    }
 }
