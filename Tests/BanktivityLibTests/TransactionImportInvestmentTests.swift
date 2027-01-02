@@ -229,6 +229,80 @@ struct TransactionImportInvestmentTests {
         #expect(try storedValues(f)["pIncomeCategoryLineItemID"] == balancingID)
     }
 
+    /// A sale whose proceeds go to a category, such as a policy's fee.
+    private nonisolated static func paidOut(
+        _ type: String = "sell", funds: String = "-50", fees: String = #"{"account_name":"Fees","amount":50}"#,
+        fee: String = "0"
+    ) -> String {
+        """
+        [{"date":"2026-12-14","title":"Policy fee FUND","transaction_type":"\(type)","line_items":[
+          {"account_name":"Funds","amount":\(funds),"cleared":true,"details":"Policy Fee","match":"new",
+           "security":{"symbol":"FUND","shares":40,"price_per_share":1.25,"fee":\(fee)}},
+          \(fees)]}]
+        """
+    }
+
+    private func seedFees(_ f: Fixture) throws {
+        let ctx = f.vault.container.viewContext
+        let category = NSEntityDescription.insertNewObject(forEntityName: "Category", into: ctx)
+        category.setValue("Fees", forKey: "pName")
+        category.setValue(UUID().uuidString, forKey: "pUniqueID")
+        category.setValue(Int16(AccountClass.expense), forKey: "pAccountClass")
+        category.setValue(false, forKey: "pHidden")
+        category.setValue(Date(), forKey: "pCreationTime")
+        category.setValue(Date(), forKey: "pModificationDate")
+        try ctx.save()
+    }
+
+    @Test("A sale paid out to a category is stored as Banktivity does")
+    func sellPaidOut() throws {
+        let f = try fixture()
+        defer { TestVaultHelper.cleanup(f.vault) }
+        try seedFees(f)
+
+        let created = try importJSON(f, Self.paidOut())
+
+        let transaction = try #require(created.first)
+        #expect(transaction.transactionType == "Sell")
+        // no balancing line
+        #expect(transaction.lineItems.count == 2)
+        let funds = try #require(transaction.lineItems.first { $0.accountId == f.funds.id })
+        let fees = try #require(transaction.lineItems.first { $0.accountName == "Fees" })
+        #expect(funds.amount == -50)
+        #expect(funds.cleared)
+        // the account's cash doesn't move
+        #expect(funds.runningBalance == 0)
+        #expect(fees.amount == 50)
+        let values = try storedValues(f)
+        #expect(values == [
+            "pShares": "-40", "pAmount": "50", "pPricePerShare": "1.25", "pCommission": "0", "pIncome": "0",
+            "pPriceMultiplier": "1", "pDistributionType": "2",
+        ])
+        #expect(try #require(try self.record(f, funds.id)).details == "Policy Fee")
+        let trade = try #require(try f.securities.getTrades(accountId: f.funds.id).first)
+        #expect(trade.shares == -40)
+        #expect(trade.amount == 50)
+    }
+
+    @Test("A sale paid out to a category whose figures disagree is refused", arguments: [
+        (paidOut(fees: #"{"account_name":"Fees","amount":49}"#), "must be minus"),
+        (paidOut(funds: "0"), "must be minus"),
+        (paidOut(funds: "-60", fees: #"{"account_name":"Fees","amount":60}"#), "doesn't agree"),
+        (paidOut(funds: "50", fees: #"{"account_name":"Fees","amount":-50}"#), "must be positive"),
+        (paidOut(fee: "1"), "no fee"),
+        (paidOut(fees: #"{"account_name":"Checking","amount":50}"#), "categories"),
+        (paidOut("buy"), "has a single line"),
+    ])
+    func refusedPaidOut(bad: String, reason: String) throws {
+        let f = try fixture()
+        defer { TestVaultHelper.cleanup(f.vault) }
+        try seedFees(f)
+
+        let error = #expect(throws: ToolError.self) { _ = try importJSON(f, bad) }
+        #expect(error.map { "\($0)" }?.contains(reason) == true)
+        #expect(try f.transactions.list().isEmpty)
+    }
+
     @Test("A sale's cash is net of the fee, which is stored negative")
     func sell() throws {
         let f = try fixture()

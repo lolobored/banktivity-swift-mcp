@@ -125,6 +125,8 @@ extension TransactionRepository {
         }
         let investmentType = try investmentBaseType(input)
         let isTrade = investmentType == 100 || investmentType == 101
+        // its proceeds go to categories, such as a fee, and not to the account
+        let isPaidOut = isTrade && input.lineItems.count > 1
 
         let transaction = Self.createObject(entityName: "Transaction", in: ctx)
         let uniqueID = Self.generateUUID()
@@ -165,6 +167,8 @@ extension TransactionRepository {
                 guard (AccountClass.investment...AccountClass.hsaInvestment).contains(accountClass) else {
                     throw ToolError.invalidInput("\(Self.stringValue(account, "pName")) is not an investment account")
                 }
+            } else if isPaidOut && !isCategory {
+                throw ToolError.invalidInput("The other lines of a sell must be categories")
             }
 
             let line = insertLine(amount: item.amount, account: account, of: transaction, in: ctx)
@@ -173,7 +177,8 @@ extension TransactionRepository {
             if isCategory { categoryLine = categoryLine ?? line }
             if let security = item.security, let investmentType {
                 let securityLine = try insertSecurityLine(
-                    security, type: investmentType, cash: item.amount, of: line, in: ctx)
+                    security, type: investmentType, cash: isPaidOut ? -item.amount : item.amount, of: line, in: ctx)
+                if isPaidOut { securityLine.setValue(2 as NSNumber, forKey: "pDistributionType") }
                 if let income = security.income { paidElsewhere = (income, account.objectID, securityLine) }
             }
             if let details = item.details {
@@ -185,7 +190,9 @@ extension TransactionRepository {
             throw ToolError.invalidInput("At least one line must be in a bank account that has a currency")
         }
         transaction.setValue(currency, forKey: "pCurrency")
-        if isTrade {
+        if isPaidOut {
+            // The lines already balance, as Banktivity writes them: the account's is minus the proceeds.
+        } else if isTrade {
             // Banktivity leaves a trade's balancing line at 0: cash comes from the security line.
             _ = insertLine(amount: 0, account: nil, of: transaction, in: ctx)
         } else if total != 0 {
@@ -246,7 +253,8 @@ extension TransactionRepository {
         guard security.income == nil else {
             throw ToolError.invalidInput("A \(name) has no income")
         }
-        guard input.lineItems.count == 1 else {
+        let isPaidOut = name == "sell" && input.lineItems.count > 1
+        guard isPaidOut || input.lineItems.count == 1 else {
             throw ToolError.invalidInput("A \(name) has a single line: its fee goes in the security")
         }
         guard let shares = security.shares, shares > 0, let price = security.pricePerShare, price > 0 else {
@@ -254,12 +262,25 @@ extension TransactionRepository {
         }
         let fee = security.fee ?? 0
         guard fee >= 0 else { throw ToolError.invalidInput("The fee must be positive") }
+        // what the trade is worth to whoever receives or pays its cash
+        var cash = line.amount
+        if isPaidOut {
+            cash = input.lineItems.filter { $0.security == nil }.reduce(Decimal.zero) { $0 + $1.amount }
+            guard fee == 0 else { throw ToolError.invalidInput("A sell paid out to categories has no fee") }
+            guard cash > 0 else {
+                throw ToolError.invalidInput("What a sell pays out to categories must be positive")
+            }
+            guard line.amount == -cash else {
+                throw ToolError.invalidInput(
+                    "The amount \(line.amount) must be minus what the categories received, \(cash)")
+            }
+        }
         let expected = (name == "sell" ? shares * price : -(shares * price)) - fee
         // funds are priced to 4 decimals, so units x price can be this far from the real amount
         let rounding = Decimal(string: "0.01")! + shares * Decimal(string: "0.00005")!
-        guard abs(line.amount - expected) <= rounding else {
+        guard abs(cash - expected) <= rounding else {
             throw ToolError.invalidInput(
-                "The amount \(line.amount) doesn't agree with \(shares) x \(price) and a fee of \(fee)")
+                "The amount \(cash) doesn't agree with \(shares) x \(price) and a fee of \(fee)")
         }
         return name == "sell" ? 101 : 100
     }

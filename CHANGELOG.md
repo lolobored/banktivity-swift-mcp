@@ -5,6 +5,7 @@
 ### New
 - **Importing investments:** `transactions import` creates dividends and other income, buys and sells when the investment account's line has a `security` (symbol, and for a trade shares, price and fee). They get the same import record as other downloads, so Banktivity shows them as new. A trade whose amount doesn't agree with shares x price and the fee is refused, and so is the whole import
 - **Dividends paid into another account:** `transactions import` accepts an `income` in the `security` of the investment account's line, whose amount is then 0. It is stored as Banktivity does: the income counts for the security, and the cash only reaches the other account. An income that isn't what the other accounts received is refused
+- **Fees paid by selling units:** `transactions import` accepts a sell with category lines. The investment account's line is then minus what the categories receive, as Banktivity stores it, and the account's cash doesn't change. Figures that disagree, a fee, or a line in another account are refused
 - **Updating prices:** `securities import-prices --update-existing` / `import_security_prices` with `update_existing` replaces the price of a date that already has a different one, in place, and reports the count as `updated`. Without it such dates are still skipped
 
 ## v0.19.0 (2026-11-28)

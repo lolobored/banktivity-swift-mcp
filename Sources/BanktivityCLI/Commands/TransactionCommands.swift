@@ -226,6 +226,12 @@ struct Transactions: AsyncParsableCommand {
                                {"account_name": "Funds", "amount": 0, "cleared": true,
                                 "security": {"symbol": "ABC", "income": 50.25}},
                                {"account_id": 12, "amount": -50.25}]}
+            A sell whose proceeds go to a category, such as a fee, has that category's line. The
+            investment account's amount is then minus the proceeds, and its cash doesn't change:
+              {"transaction_type": "sell", ...
+                "line_items": [{"account_name": "Funds", "amount": -50.0, ...
+                                "security": {"symbol": "ABC", "shares": 40, "price_per_share": 1.25}},
+                               {"account_name": "Fees", "amount": 50.0}]}
             Everything is saved together: on an error, nothing is created.
             """)
 

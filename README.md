@@ -126,6 +126,14 @@ In `transactions import`, a dividend paid into another account has an `income` i
  "security": {"symbol": "ABC", "income": 50.25}}
 ```
 
+A sell whose proceeds go to a category, such as a fee paid by selling units, has that category's line too. The investment account's amount is minus the proceeds, and its cash doesn't change:
+
+```json
+{"account_name": "Funds", "amount": -50.0, "cleared": true,
+ "security": {"symbol": "ABC", "shares": 40, "price_per_share": 1.25}},
+{"account_name": "Fees", "amount": 50.0}
+```
+
 | Group | Subcommands |
 |---|---|
 | `accounts` | `list`, `balance`, `net-worth`, `spending`, `income`, `summary`, `create`, `recalc-balances` |
