@@ -114,6 +114,7 @@ banktivity-cli transactions list --account-name "Checking" --start-date 2026-01-
 banktivity-cli transactions create --account-name "Checking" --date 2026-06-15 --title "Coffee" --amount -4.50 --category-name "Dining"
 banktivity-cli statements status --account-name "Checking"
 banktivity-cli transactions import --file downloads.json   # see --help for the format, investments included
+banktivity-cli transactions match --file lines.json   # clear lines entered by hand that the bank now shows; undo with unmatch
 banktivity-cli securities realized-gains --account-id 41 --start-date 2025-01-01 --end-date 2025-12-31
 banktivity-cli securities import-prices --symbol AAPL --file prices.csv --update-existing
 banktivity-cli export turtle --output vault.ttl

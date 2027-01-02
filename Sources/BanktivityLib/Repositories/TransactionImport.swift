@@ -225,8 +225,6 @@ extension TransactionRepository {
         return uniqueID
     }
 
-    /// The base type of an investment transaction, after checking that its figures agree. Nil for a
-    /// cash transaction.
     /// A dividend with units is one that bought them, rather than being paid out.
     private static func isReinvested(_ security: ImportedSecurity) -> Bool {
         security.income == nil && (security.shares != nil || security.pricePerShare != nil)
@@ -260,6 +258,8 @@ extension TransactionRepository {
         }
     }
 
+    /// The base type of an investment transaction, after checking that its figures agree. Nil for a
+    /// cash transaction.
     private func investmentBaseType(_ input: ImportedTransaction) throws -> Int? {
         let lines = input.lineItems.filter { $0.security != nil }
         guard let line = lines.first, let security = line.security else { return nil }
@@ -409,7 +409,7 @@ extension TransactionRepository {
         return line
     }
 
-    private func insertSource(
+    func insertSource(
         details: String, match: ImportMatch, date: String, amount: Decimal,
         of line: NSManagedObject, in ctx: NSManagedObjectContext
     ) {

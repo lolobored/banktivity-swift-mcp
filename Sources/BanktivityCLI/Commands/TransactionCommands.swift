@@ -8,7 +8,7 @@ import Foundation
 struct Transactions: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Transaction operations",
-        subcommands: [List.self, Search.self, Get.self, Create.self, Import.self, RepairForex.self, Update.self, Delete.self, SyncInfo.self]
+        subcommands: [List.self, Search.self, Get.self, Create.self, Import.self, Match.self, Unmatch.self, RepairForex.self, Update.self, Delete.self, SyncInfo.self]
     )
 
     struct List: AsyncParsableCommand {
@@ -247,20 +247,71 @@ struct Transactions: AsyncParsableCommand {
         var file: String
 
         func run() async throws {
-            let input = file == "-"
-                ? FileHandle.standardInput.readDataToEndOfFile()
-                : try Data(contentsOf: URL(fileURLWithPath: (file as NSString).expandingTildeInPath))
-            let imported = try ImportedTransaction.decode(input)
-
-            let path = try BanktivityCLI.resolveVaultPath(vault: parent.vault)
-            let container = try BanktivityCLI.createContainer(vaultPath: path)
-            let writeGuard = BanktivityCLI.createWriteGuard(vaultPath: path)
-            try await guardWrite(writeGuard)
-
-            let transactions = TransactionRepository(
-                container: container, lineItemRepo: LineItemRepository(container: container))
-            try outputJSON(try transactions.importAll(imported), format: parent.format)
+            let imported = try ImportedTransaction.decode(Transactions.readInput(file))
+            try outputJSON(
+                try await Transactions.writableTransactions(vault: parent.vault).importAll(imported), format: parent.format)
         }
+    }
+
+    struct Match: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Mark lines entered by hand as matched with the bank's download",
+            discussion: """
+            The input is a JSON array with, for each line, its id, what the bank shows (the amount
+            in the account's currency and the date), and the bank's own description:
+              [{"line_item_id": 1234, "amount": -4.5, "date": "2026-06-15", "details": "CARD 1234 COFFEE SHOP"}]
+            Each line is cleared and gets the import record that shows it as matched. Nothing else of
+            its transaction changes. A line that is cleared, in a statement, an investment one, or has
+            an import record or another amount is refused.
+            Everything is saved together: on an error, nothing is matched.
+            """)
+
+        @OptionGroup var parent: GlobalOptions
+
+        @Option(name: .long, help: "JSON file with the lines, or - for standard input")
+        var file: String
+
+        func run() async throws {
+            let lines = try LineToMatch.decode(Transactions.readInput(file))
+            try outputJSON(try await Transactions.writableTransactions(vault: parent.vault).match(lines), format: parent.format)
+        }
+    }
+
+    struct Unmatch: AsyncParsableCommand {
+        static let configuration = CommandConfiguration(
+            abstract: "Reverse 'transactions match'",
+            discussion: """
+            The input is a JSON array with each line's id and the description it was matched with:
+              [{"line_item_id": 1234, "details": "CARD 1234 COFFEE SHOP"}]
+            The import record is removed and the line is no longer cleared. A line in a statement, or
+            whose import record is another one, is refused.
+            Everything is saved together: on an error, nothing is unmatched.
+            """)
+
+        @OptionGroup var parent: GlobalOptions
+
+        @Option(name: .long, help: "JSON file with the lines, or - for standard input")
+        var file: String
+
+        func run() async throws {
+            let lines = try LineToUnmatch.decode(Transactions.readInput(file))
+            try outputJSON(try await Transactions.writableTransactions(vault: parent.vault).unmatch(lines), format: parent.format)
+        }
+    }
+
+    private static func readInput(_ file: String) throws -> Data {
+        file == "-"
+            ? FileHandle.standardInput.readDataToEndOfFile()
+            : try Data(contentsOf: URL(fileURLWithPath: (file as NSString).expandingTildeInPath))
+    }
+
+    /// Refuses while Banktivity has the vault open.
+    private static func writableTransactions(vault: String?) async throws -> TransactionRepository {
+        let path = try BanktivityCLI.resolveVaultPath(vault: vault)
+        let container = try BanktivityCLI.createContainer(vaultPath: path)
+        try await guardWrite(BanktivityCLI.createWriteGuard(vaultPath: path))
+        return TransactionRepository(
+            container: container, lineItemRepo: LineItemRepository(container: container))
     }
 
     struct RepairForex: AsyncParsableCommand {
