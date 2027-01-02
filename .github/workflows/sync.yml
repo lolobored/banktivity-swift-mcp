@@ -51,13 +51,6 @@ jobs:
     if: needs.check.outputs.needed == 'true'
     uses: ./.github/workflows/publish.yml
     with:
-      machine: macos-26
-
-  # GitHub is sometimes short of arm64 Macs, and drops a job that got none after 15 minutes.
-  # Only then is an Intel one used: a failed test or build is not tried again.
-  publish-intel:
-    needs: [check, publish]
-    if: ${{ !cancelled() && needs.check.outputs.needed == 'true' && needs.publish.outputs.started != 'true' }}
-    uses: ./.github/workflows/publish.yml
-    with:
+      # Slower than an arm64 one (macos-26), but GitHub is often short of those: it then drops the
+      # job after 15 minutes, which fails the run even if another machine publishes afterwards.
       machine: macos-26-intel

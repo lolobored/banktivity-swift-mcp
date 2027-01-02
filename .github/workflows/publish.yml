@@ -9,10 +9,6 @@ on:
         description: Label of the GitHub machine to run on
         type: string
         required: true
-    outputs:
-      started:
-        description: "'true' once a machine took the job, whatever came of it; empty if none did"
-        value: ${{ jobs.publish.outputs.started }}
 
 env:
   UPSTREAM: https://github.com/sflinter/banktivity-swift-mcp.git
@@ -22,12 +18,7 @@ jobs:
   publish:
     runs-on: ${{ inputs.machine }}
     timeout-minutes: 60
-    outputs:
-      started: ${{ steps.machine.outputs.found }}
     steps:
-      - name: Note that a machine was found
-        id: machine
-        run: echo "found=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
