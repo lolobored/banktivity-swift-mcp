@@ -276,8 +276,10 @@ extension TransactionRepository {
             }
         }
         let expected = (name == "sell" ? shares * price : -(shares * price)) - fee
-        // funds are priced to 4 decimals, so units x price can be this far from the real amount
+        // funds are priced to 4 decimals and their units often have 2, so units x price can be this far
+        // from the real amount
         let rounding = Decimal(string: "0.01")! + shares * Decimal(string: "0.00005")!
+            + price * Decimal(string: "0.005")!
         guard abs(cash - expected) <= rounding else {
             throw ToolError.invalidInput(
                 "The amount \(cash) doesn't agree with \(shares) x \(price) and a fee of \(fee)")

@@ -353,6 +353,18 @@ struct TransactionImportInvestmentTests {
         #expect(try stored("pPricePerShare", f) == "80.9999")
     }
 
+    @Test("Shares rounded to 2 decimals are accepted")
+    func roundedShares() throws {
+        let f = try fixture()
+        defer { TestVaultHelper.cleanup(f.vault) }
+
+        // 15.92 x 3.14 is 49.9888
+        let security = #"{"symbol":"FUND","shares":15.92,"price_per_share":3.14}"#
+        _ = try importJSON(f, "[\(Self.trade("sell", amount: "50", security: security))]")
+
+        #expect(try stored("pShares", f) == "-15.92")
+    }
+
     @Test("Cash and investments can be imported together")
     func mixed() throws {
         let f = try fixture()
