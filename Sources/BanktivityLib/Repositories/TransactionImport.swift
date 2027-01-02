@@ -25,9 +25,12 @@ public struct ImportedSecurity: Codable, Sendable {
     public let pricePerShare: Decimal?
     /// What the trade cost on top of (or was taken off) units x price, always positive.
     public let fee: Decimal?
+    /// What the fund paid, when that went to another account: the line's amount is then 0. Income
+    /// paid into the investment account itself is the line's amount instead.
+    public let income: Decimal?
 
     enum CodingKeys: String, CodingKey {
-        case symbol, shares, fee
+        case symbol, shares, fee, income
         case pricePerShare = "price_per_share"
     }
 }
@@ -136,6 +139,8 @@ extension TransactionRepository {
         var bankNet = Decimal.zero
         var bankAccounts: Set<NSManagedObjectID> = []
         var currency: NSManagedObject?
+        var paidElsewhere: (income: Decimal, securityLine: NSManagedObject)?
+        var categoryLine: NSManagedObject?
 
         for item in input.lineItems {
             guard let id = item.accountId ?? item.accountName.flatMap({ accountIds[$0] }),
@@ -153,6 +158,7 @@ extension TransactionRepository {
                 }
                 currency = currency ?? accountCurrency
             }
+            let isCategory = accountClass == AccountClass.income || accountClass == AccountClass.expense
             if item.security != nil {
                 guard (AccountClass.investment...AccountClass.hsaInvestment).contains(accountClass) else {
                     throw ToolError.invalidInput("\(Self.stringValue(account, "pName")) is not an investment account")
@@ -162,8 +168,11 @@ extension TransactionRepository {
             let line = insertLine(amount: item.amount, account: account, of: transaction, in: ctx)
             line.setValue(item.memo, forKey: "pMemo")
             line.setValue(item.cleared ?? false, forKey: "pCleared")
+            if isCategory { categoryLine = categoryLine ?? line }
             if let security = item.security, let investmentType {
-                try insertSecurityLine(security, type: investmentType, cash: item.amount, of: line, in: ctx)
+                let securityLine = try insertSecurityLine(
+                    security, type: investmentType, cash: item.amount, of: line, in: ctx)
+                if let income = security.income { paidElsewhere = (income, securityLine) }
             }
             if let details = item.details {
                 insertSource(details: details, match: item.match ?? .new, date: input.date, amount: item.amount, of: line, in: ctx)
@@ -178,7 +187,17 @@ extension TransactionRepository {
             // Banktivity leaves a trade's balancing line at 0: cash comes from the security line.
             _ = insertLine(amount: 0, account: nil, of: transaction, in: ctx)
         } else if total != 0 {
-            _ = insertLine(amount: -total, account: nil, of: transaction, in: ctx)
+            let balancingLine = insertLine(amount: -total, account: nil, of: transaction, in: ctx)
+            categoryLine = categoryLine ?? balancingLine
+        }
+        if let paidElsewhere {
+            // The investment account's own line is 0, so this is what the other accounts received.
+            guard bankNet == paidElsewhere.income else {
+                throw ToolError.invalidInput(
+                    "The other accounts' amounts add up to \(bankNet), not to the income of \(paidElsewhere.income)")
+            }
+            paidElsewhere.securityLine.setValue(
+                categoryLine?.value(forKey: "pUniqueID"), forKey: "pIncomeCategoryLineItemID")
         }
 
         let type = input.transactionType ?? (bankAccounts.count > 1 ? "transfer" : bankNet < 0 ? "withdrawal" : "deposit")
@@ -197,19 +216,29 @@ extension TransactionRepository {
             throw ToolError.invalidInput("Only one line can have a security")
         }
         let name = input.transactionType?.lowercased() ?? ""
-        if let income = SecurityRepository.incomeBaseTypes[name] {
-            guard line.amount > 0 else {
-                throw ToolError.invalidInput("The amount of a \(name) must be positive")
+        if let incomeType = SecurityRepository.incomeBaseTypes[name] {
+            if let income = security.income {
+                guard line.amount == 0 else {
+                    throw ToolError.invalidInput("The amount of a line with an income must be 0")
+                }
+                guard income > 0 else { throw ToolError.invalidInput("The income must be positive") }
+            } else {
+                guard line.amount > 0 else {
+                    throw ToolError.invalidInput("The amount of a \(name) must be positive")
+                }
             }
             guard security.shares == nil, security.pricePerShare == nil, security.fee == nil else {
                 throw ToolError.invalidInput("A \(name) has no shares, price or fee")
             }
-            return Int(income)
+            return Int(incomeType)
         }
 
         guard name == "buy" || name == "sell" else {
             throw ToolError.invalidInput(
                 "A line with a security needs transaction_type buy, sell or one of: \(SecurityRepository.incomeTypeNames)")
+        }
+        guard security.income == nil else {
+            throw ToolError.invalidInput("A \(name) has no income")
         }
         guard input.lineItems.count == 1 else {
             throw ToolError.invalidInput("A \(name) has a single line: its fee goes in the security")
@@ -230,11 +259,12 @@ extension TransactionRepository {
     }
 
     /// Holds what an investment line is about. For a trade, its amount is what moves the account's
-    /// cash, and a fee is stored negative, as Banktivity does for a buy and a sell alike.
+    /// cash, and a fee is stored negative, as Banktivity does for a buy and a sell alike. Income paid into
+    /// another account has distribution type 2, which keeps it out of the account's cash.
     private func insertSecurityLine(
         _ input: ImportedSecurity, type: Int, cash: Decimal,
         of line: NSManagedObject, in ctx: NSManagedObjectContext
-    ) throws {
+    ) throws -> NSManagedObject {
         let request = NSFetchRequest<NSManagedObject>(entityName: "Security")
         request.predicate = NSPredicate(format: "pSymbol ==[c] %@", input.symbol)
         let found = try ctx.fetch(request)
@@ -251,15 +281,25 @@ extension TransactionRepository {
         func set(_ value: Decimal, _ key: String) {
             securityLine.setValue(value as NSDecimalNumber, forKey: key)
         }
-        set(type == 101 ? -shares : shares, "pShares")
-        set(isTrade ? cash : 0, "pAmount")
-        set(isTrade ? 0 : cash, "pIncome")
-        set(0 - (input.fee ?? 0), "pCommission")
+        if let income = input.income {
+            // Banktivity leaves these empty, and the model's default is 0: see the price below.
+            for key in ["pShares", "pAmount", "pCommission", "pPricePerShare"] {
+                securityLine.setValue(nil, forKey: key)
+            }
+            set(income, "pIncome")
+            securityLine.setValue(2 as NSNumber, forKey: "pDistributionType")
+        } else {
+            set(type == 101 ? -shares : shares, "pShares")
+            set(isTrade ? cash : 0, "pAmount")
+            set(isTrade ? 0 : cash, "pIncome")
+            set(0 - (input.fee ?? 0), "pCommission")
+            // Never 0: other devices write it into the security's price history.
+            securityLine.setValue(input.pricePerShare.map { $0 as NSDecimalNumber }, forKey: "pPricePerShare")
+        }
         set(1, "pPriceMultiplier")
-        // Never 0: other devices write it into the security's price history.
-        securityLine.setValue(input.pricePerShare.map { $0 as NSDecimalNumber }, forKey: "pPricePerShare")
         securityLine.setValue(security, forKey: "pSecurity")
         securityLine.setValue(line, forKey: "pLineItem")
+        return securityLine
     }
 
     private func cashTransactionType(_ name: String, in ctx: NSManagedObjectContext) throws -> NSManagedObject {

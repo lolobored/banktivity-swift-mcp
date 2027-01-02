@@ -88,6 +88,40 @@ struct TransactionImportInvestmentTests {
         }
     }
 
+    /// Every figure of the only security line that has a value, and the unique ID it links to.
+    private func storedValues(_ f: Fixture) throws -> [String: String] {
+        let base = BaseRepository(container: f.vault.container)
+        return try base.performRead { ctx in
+            let lines = try ctx.fetch(NSFetchRequest<NSManagedObject>(entityName: "SecurityLineItem"))
+            guard lines.count == 1, let line = lines.first else { return [:] }
+            let keys = ["pShares", "pAmount", "pPricePerShare", "pCommission", "pIncome", "pPriceMultiplier",
+                        "pDistributionType", "pIncomeCategoryLineItemID"]
+            return keys.reduce(into: [:]) { values, key in
+                values[key] = line.value(forKey: key).map { "\($0)" }
+            }
+        }
+    }
+
+    private func uniqueID(_ f: Fixture, _ lineId: Int) throws -> String? {
+        let base = BaseRepository(container: f.vault.container)
+        return try base.performRead { ctx in
+            try base.fetchByPK(entityName: "LineItem", pk: lineId, in: ctx)?.value(forKey: "pUniqueID") as? String
+        }
+    }
+
+    /// A dividend of the fund, without the category's line.
+    private nonisolated static func paidElsewhere(
+        type: String = "dividend", bank: String? = "50.25", funds: String = "0",
+        security: String = #"{"symbol":"FUND","income":50.25}"#, category: String? = nil
+    ) -> String {
+        let lines = [
+            bank.map { #"{"account_name":"Checking","amount":\#($0),"cleared":true,"details":"GIRO","match":"new"}"# },
+            #"{"account_name":"Funds","amount":\#(funds),"cleared":true,"security":\#(security)}"#,
+            category,
+        ].compactMap { $0 }.joined(separator: ",")
+        return #"[{"date":"2026-12-31","title":"Dividend FUND","transaction_type":"\#(type)","line_items":[\#(lines)]}]"#
+    }
+
     @Test("A dividend reaches the account's cash and the fund's income, and is shown as new")
     func dividend() throws {
         let f = try fixture()
@@ -113,6 +147,85 @@ struct TransactionImportInvestmentTests {
         #expect(income.amount == 123.45)
         #expect(income.symbol == "FUND")
         #expect(try stored("pPricePerShare", f) == nil)
+        let values = try storedValues(f)
+        #expect(values == [
+            "pShares": "0", "pAmount": "0", "pCommission": "0", "pIncome": "123.45", "pPriceMultiplier": "1",
+            "pDistributionType": "0",
+        ])
+    }
+
+    @Test("A dividend paid into another account is stored as Banktivity does")
+    func dividendPaidElsewhere() throws {
+        let f = try fixture()
+        defer { TestVaultHelper.cleanup(f.vault) }
+
+        let created = try importJSON(
+            f, Self.paidElsewhere(category: #"{"account_id":\#(f.dividends),"amount":-50.25}"#))
+
+        let transaction = try #require(created.first)
+        #expect(transaction.transactionType == "Dividend")
+        #expect(transaction.lineItems.count == 3)
+        let checking = try #require(transaction.lineItems.first { $0.accountName == "Checking" })
+        let funds = try #require(transaction.lineItems.first { $0.accountId == f.funds.id })
+        let category = try #require(transaction.lineItems.first { $0.accountId == f.dividends })
+        #expect(checking.runningBalance == 50.25)
+        #expect(funds.amount == 0)
+        #expect(funds.runningBalance == 0)
+        #expect(funds.cleared)
+        #expect(category.amount == -50.25)
+        #expect(try stored("pIncome", f) == "50.25")
+        // no shares, amount, price or fee at all, not even 0
+        let categoryID = try #require(try uniqueID(f, category.id))
+        let values = try storedValues(f)
+        #expect(values == [
+            "pIncome": "50.25", "pPriceMultiplier": "1", "pDistributionType": "2",
+            "pIncomeCategoryLineItemID": categoryID,
+        ])
+        let record = try #require(try self.record(f, checking.id))
+        #expect(record.details == "GIRO")
+        #expect(record.matchType == 1)
+        #expect(try self.record(f, funds.id) == nil)
+        let income = try #require(try f.securities.getIncome(accountId: f.funds.id).first)
+        #expect(income.amount == 50.25)
+        #expect(income.symbol == "FUND")
+    }
+
+    @Test("Income paid into another account that doesn't add up is refused", arguments: [
+        (paidElsewhere(funds: "50.25"), "must be 0"),
+        (paidElsewhere(bank: "0", security: #"{"symbol":"FUND","income":0}"#), "income must be positive"),
+        (paidElsewhere(bank: "-50.25", security: #"{"symbol":"FUND","income":-50.25}"#), "income must be positive"),
+        (paidElsewhere(bank: "50.24"), "add up"),
+        (paidElsewhere(bank: nil), "add up"),
+        (paidElsewhere(security: #"{"symbol":"FUND","income":50.25,"shares":1}"#), "no shares"),
+        (paidElsewhere(security: #"{"symbol":"FUND","income":50.25,"price_per_share":1}"#), "no shares"),
+        (paidElsewhere(security: #"{"symbol":"FUND","income":50.25,"fee":1}"#), "no shares"),
+        (paidElsewhere(type: "sell"), "has no income"),
+        (paidElsewhere(type: "deposit"), "needs transaction_type"),
+    ])
+    func refusedPaidElsewhere(bad: String, reason: String) throws {
+        let f = try fixture()
+        defer { TestVaultHelper.cleanup(f.vault) }
+
+        let error = #expect(throws: ToolError.self) { _ = try importJSON(f, bad) }
+        #expect(error.map { "\($0)" }?.contains(reason) == true)
+        #expect(try f.transactions.list().isEmpty)
+    }
+
+    @Test("Without a category line, the income points to the balancing line")
+    func paidElsewhereUncategorized() throws {
+        let f = try fixture()
+        defer { TestVaultHelper.cleanup(f.vault) }
+
+        let created = try importJSON(f, Self.paidElsewhere())
+
+        let transaction = try #require(created.first)
+        #expect(transaction.lineItems.count == 3)
+        let checking = try #require(transaction.lineItems.first { $0.accountName == "Checking" })
+        let balancing = try #require(
+            transaction.lineItems.first { $0.id != checking.id && $0.accountId != f.funds.id })
+        #expect(balancing.amount == -50.25)
+        let balancingID = try #require(try uniqueID(f, balancing.id))
+        #expect(try storedValues(f)["pIncomeCategoryLineItemID"] == balancingID)
     }
 
     @Test("A sale's cash is net of the fee, which is stored negative")
