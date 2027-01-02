@@ -217,7 +217,8 @@ struct Transactions: AsyncParsableCommand {
                 "line_items": [{"account_name": "Funds", "amount": 995.0, ...
                                 "security": {"symbol": "ABC", "shares": 100,
                                              "price_per_share": 10.0, "fee": 5.0}}]}
-            Shares and fee are always positive. Income only has a symbol, and may have a category line.
+            Shares and fee are always positive. Income paid into the account itself only has a symbol, and
+            may have a category line.
             A dividend paid into another account has an "income", and an amount of 0. The lines of the
             other accounts must add up to it:
               {"transaction_type": "dividend", ...

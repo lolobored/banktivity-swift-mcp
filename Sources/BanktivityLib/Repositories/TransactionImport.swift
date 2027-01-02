@@ -139,7 +139,8 @@ extension TransactionRepository {
         var bankNet = Decimal.zero
         var bankAccounts: Set<NSManagedObjectID> = []
         var currency: NSManagedObject?
-        var paidElsewhere: (income: Decimal, securityLine: NSManagedObject)?
+        var lineAccounts: [NSManagedObjectID] = []
+        var paidElsewhere: (income: Decimal, account: NSManagedObjectID, securityLine: NSManagedObject)?
         var categoryLine: NSManagedObject?
 
         for item in input.lineItems {
@@ -147,6 +148,7 @@ extension TransactionRepository {
                   let account = try fetchByPK(entityName: "Account", pk: id, in: ctx) else {
                 throw ToolError.notFound("Account not found: \(item.accountId.map(String.init) ?? item.accountName ?? "")")
             }
+            lineAccounts.append(account.objectID)
             let accountClass = Self.intValue(account, "pAccountClass")
             if assetClasses.contains(accountClass) || liabilityClasses.contains(accountClass) {
                 bankNet += item.amount
@@ -172,7 +174,7 @@ extension TransactionRepository {
             if let security = item.security, let investmentType {
                 let securityLine = try insertSecurityLine(
                     security, type: investmentType, cash: item.amount, of: line, in: ctx)
-                if let income = security.income { paidElsewhere = (income, securityLine) }
+                if let income = security.income { paidElsewhere = (income, account.objectID, securityLine) }
             }
             if let details = item.details {
                 insertSource(details: details, match: item.match ?? .new, date: input.date, amount: item.amount, of: line, in: ctx)
@@ -191,6 +193,10 @@ extension TransactionRepository {
             categoryLine = categoryLine ?? balancingLine
         }
         if let paidElsewhere {
+            guard lineAccounts.filter({ $0 == paidElsewhere.account }).count == 1 else {
+                throw ToolError.invalidInput(
+                    "An income is paid into another account, so the investment account can only have one line")
+            }
             // The investment account's own line is 0, so this is what the other accounts received.
             guard bankNet == paidElsewhere.income else {
                 throw ToolError.invalidInput(

@@ -196,6 +196,7 @@ struct TransactionImportInvestmentTests {
         (paidElsewhere(bank: "-50.25", security: #"{"symbol":"FUND","income":-50.25}"#), "income must be positive"),
         (paidElsewhere(bank: "50.24"), "add up"),
         (paidElsewhere(bank: nil), "add up"),
+        (paidElsewhere(bank: nil, category: #"{"account_name":"Funds","amount":50.25}"#), "another account"),
         (paidElsewhere(security: #"{"symbol":"FUND","income":50.25,"shares":1}"#), "no shares"),
         (paidElsewhere(security: #"{"symbol":"FUND","income":50.25,"price_per_share":1}"#), "no shares"),
         (paidElsewhere(security: #"{"symbol":"FUND","income":50.25,"fee":1}"#), "no shares"),
